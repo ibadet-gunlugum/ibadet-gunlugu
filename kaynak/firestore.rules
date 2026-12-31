@@ -1,0 +1,40 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function girdi() { return request.auth != null; }
+    function ben(u) { return girdi() && request.auth.uid == u; }
+    function grup(g) { return /databases/$(db)/documents/groups/$(g); }
+    function kurucu(g) { return girdi() && get(grup(g)).data.owner == request.auth.uid; }
+    function uye(g) { return girdi() && exists(/databases/$(db)/documents/groups/$(g)/scores/$(request.auth.uid)); }
+    function ad(s) { return s is string && s.size() > 0 && s.size() <= 40; }
+
+    // Kişisel kayıtlar: yalnızca sahibi görür, grup kurucusu da göremez
+    match /users/{u}/{yol=**} { allow read, write: if ben(u); }
+
+    match /groups/{g} {
+      allow get: if girdi(); // liste yok: gruba yalnızca linki bilen ulaşır
+      allow create: if girdi() && g.size() >= 12 && request.resource.data.keys().hasOnly(['name','owner','by','at'])
+        && request.resource.data.owner == request.auth.uid && ad(request.resource.data.name) && ad(request.resource.data.by);
+      allow update: if kurucu(g) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name']) && ad(request.resource.data.name);
+
+      match /activities/{a} { allow read: if girdi(); allow write: if kurucu(g); }
+      match /group/{a} { allow read: if girdi(); allow write: if kurucu(g); }
+
+      // Herkes yalnızca kendi adını ve puanını yazar
+      match /scores/{u} {
+        allow read: if girdi();
+        allow create, update: if ben(u) && exists(grup(g)) && request.resource.data.keys().hasOnly(['name','days','total','lid'])
+          && ad(request.resource.data.name) && request.resource.data.days is map && request.resource.data.days.size() <= 70
+          && request.resource.data.total is number && request.resource.data.total >= 0 && request.resource.data.total <= 10000000;
+        allow delete: if ben(u) || kurucu(g);
+      }
+      match /chat/{u} {
+        function sekil() { return request.resource.data.keys().hasOnly(['name','m']) && ad(request.resource.data.name) && request.resource.data.m is list && request.resource.data.m.size() <= 60; }
+        allow read: if girdi();
+        allow create, update: if sekil() && ((ben(u) && uye(g) && get(/databases/$(db)/documents/groups/$(g)/group/chat).data.on == true)
+          || (kurucu(g) && resource != null && request.resource.data.name == resource.data.name));
+        allow delete: if ben(u) || kurucu(g);
+      }
+    }
+  }
+}
